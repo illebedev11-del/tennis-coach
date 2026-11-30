@@ -1,10 +1,27 @@
 """Run with Python Playwright and its Chromium browser (or CHROMIUM_PATH)."""
+import functools
+import http.server
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = None  # http://127.0.0.1:<port>/ — a real origin: Chromium keeps file:// localStorage per page and may drop it on reload
+
+
+def serve():
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+    handler = functools.partial(Quiet, directory=str(ROOT))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def check(browser, width, height):
@@ -18,13 +35,31 @@ def check(browser, width, height):
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("dialog", lambda dialog: dialog.accept())
     page.add_init_script("""try{localStorage.setItem('tennis_coach_device_owner','coach_ilya')}catch(e){}""")
-    page.goto((Path(__file__).resolve().parents[1] / "index.html").as_uri())
+    page.goto(BASE + "index.html")
 
     def action(name):
         return page.locator(f'[data-action="{name}"]:visible').last
 
     def fits():
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    def reload_saved(js, arg=None):
+        # v56: the v55 CI flake was here: after a reload the report draft, the plan and the student were all gone, because
+        # the saved data had not reached the browser yet. Wait until a second page of the same origin sees it, then reload.
+        probe = context.new_page()
+        probe.goto(BASE + "tests/mobile.py")
+        probe.wait_for_function(js, arg=arg)
+        probe.close()
+        page.reload()
+
+    def settle():
+        # v56: wait until every finite animation/transition (0.35 s sheets, folds) has finished,
+        # so taps land on the element in its final place instead of a moving one
+        page.wait_for_function("""() => document.getAnimations().every((a) => {
+            if (a.playState !== 'running' && a.playState !== 'pending') return true;
+            const end = a.effect && a.effect.getComputedTiming().endTime;
+            return !Number.isFinite(end);
+        })""")
 
     page.locator('[data-view="exercises"]').tap()
     page.locator("#search").fill("форхенд")
@@ -73,23 +108,36 @@ def check(browser, width, height):
     }""")
     page.evaluate("id => openPlan(id)", plan_id)
     report = page.locator('#finish-plan-form')
+    settle()
     # Everyone planned is pre-checked; only the planned people are listed.
     expect(report.locator('[name="attendance"][value="demo1"]')).to_be_checked()
     expect(report.locator('[name="attendance"][value="demo2"]')).to_be_checked()
     expect(report.locator('[name="attendance"][value="guest"]')).to_have_count(0)
     report.locator('[name="attendance"][value="demo2"]').locator("..").tap()
+    expect(report.locator('[name="attendance"][value="demo2"]')).not_to_be_checked()
     report.locator('[data-action="att-add"]').tap()
+    settle()
     report.locator('.att-search').fill("Вер")
-    report.locator('[data-action="att-pick"][data-id="guest"]').tap()
-    page.reload()
+    pick = report.locator('[data-action="att-pick"][data-id="guest"]')
+    expect(pick).to_be_visible()
+    settle()
+    pick.tap()
+    # the draft must be saved before the reload, otherwise the reload races the change
+    expect(report.locator('[name="attendance"][value="guest"]')).to_be_checked()
+    page.wait_for_function("id => { const d = getReportDraft(id); return !!d && d.actualStudentIds.includes('guest') && !d.actualStudentIds.includes('demo2'); }", arg=plan_id)
+    reload_saved("""id => { try { const d = JSON.parse(localStorage.getItem('tennis_coach_report_drafts_v1') || '{}')[id];
+        return !!d && d.actualStudentIds.includes('guest'); } catch (e) { return false; } }""", plan_id)
     page.evaluate("id => openPlan(id)", plan_id)
+    settle()
     expect(report.locator('[name="attendance"][value="guest"]')).to_be_checked()
     expect(report.locator('[name="attendance"][value="demo2"]')).not_to_be_checked()
     report.locator('[name="success"]').fill("20 кроссов")
     report.locator('[type="submit"]').tap()
     expect(page.locator("#overlay")).to_contain_text("20 кроссов")
+    settle()
     action("edit-attendance").tap()
     correction = page.locator('#attendance-form')
+    settle()
     correction.locator('[value="demo1"]').locator("..").tap()
     correction.locator('[type="submit"]').tap()
     expect(page.locator("#overlay")).to_contain_text("Были: Вера")
@@ -108,7 +156,7 @@ def check(browser, width, height):
         page.locator('[data-action="restore-merge"]:visible').wait_for()
         page.locator('[data-action="restore-merge"]:visible').tap()
         page.wait_for_function("store.plans.length === 2")
-        page.reload()
+        reload_saved("""() => { try { return JSON.parse(localStorage.getItem('tennis_coach_app_v1')).plans.length === 2; } catch (e) { return false; } }""")
         page.wait_for_function("store.plans && store.plans.length === 2")
         assert page.evaluate("plansForStudent('demo1').length") == 1
         assert page.evaluate("plansForStudent('demo2').length") == 0
@@ -126,8 +174,11 @@ def check(browser, width, height):
 
 
 if __name__ == "__main__":
+    server = serve()
+    BASE = f"http://127.0.0.1:{server.server_address[1]}/"
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
         for viewport in [(375, 812), (390, 844), (844, 390)]:
             check(browser, *viewport)
         browser.close()
+    server.shutdown()
