@@ -85,7 +85,7 @@ with sync_playwright() as p:
     pg.wait_for_timeout(450)
     pg.screenshot(path=str(shots / 'v55-month-after.png'))
     title = pg.evaluate("document.querySelector('#cal-title .cal-tm:not([aria-hidden])').textContent")
-    vis = pg.evaluate("""() => { const b = document.getElementById('cal-title').getBoundingClientRect(); return [...document.querySelectorAll('#cal-title .cal-tm')].filter((n) => { const r = n.getBoundingClientRect(); return r.right > b.left + 2 && r.left < b.right - 2; }).length; }""")
+    vis = pg.evaluate("""() => { const b = document.getElementById('cal-title').getBoundingClientRect(); return [...document.querySelectorAll('#cal-title .cal-tm')].filter((n) => { const r = n.getBoundingClientRect(); return +getComputedStyle(n).opacity > 0.05 && r.right > b.left + 2 && r.left < b.right - 2; }).length; }""")
     check(vis == 1, f'after the swipe one month title is visible: {title} ({vis})')
     pg.tap('.cal-arrow:not(.is-next)'); pg.wait_for_timeout(500)
 

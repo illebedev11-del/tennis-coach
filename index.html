@@ -1468,6 +1468,15 @@ html .veil.is-push .sheet>.modal{height:100%!important;max-height:100%!important
 .veil.is-push-still .sheet{transition:none}
 @media(hover:none){html select.select:focus,html select.select:focus-visible{border-color:var(--line);box-shadow:none;outline:none}}
 @media(prefers-reduced-motion:reduce){.veil.is-push .sheet,.cal-ttrack{transition:none!important}}
+/* v56: название месяца при листании мягко растворяется у краёв, как в Календаре iPhone, а не обрезается.
+   Слева поле затухания вынесено в отступ страницы, поэтому в покое название не тронуто. */
+.cal-head .cal-title{margin-left:-14px;padding-left:14px;-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 14px,#000 calc(100% - 26px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 14px,#000 calc(100% - 26px),transparent 100%)}
+.cal-title .cal-tm{will-change:opacity}
+@media(prefers-reduced-motion:reduce){.cal-title .cal-tm{transition:none!important}}
+/* v56: в шапке крупная кнопка гаснет вместе с заголовком; маленькая появляется только после — вместе их не видно */
+.main>.section-head .head-actions{will-change:opacity}
+.sess-list.is-swapping{position:relative;overflow:hidden}
+.sess-ghost{position:absolute;left:0;right:0;top:0;pointer-events:none}
 </style>
 </head>
 <body>
@@ -14330,7 +14339,7 @@ function setCoachFilter(id) {
     const opts = [...seg.querySelectorAll('.coach-opt')];
     opts.forEach((b, i) => { const on = b.dataset.id === id; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); if (on) seg.style.setProperty('--i', String(i)); });
   });
-  updateSessList();
+  updateSessList({ swap: true });
 }
 function filterPlansBy(f) {
   if (f.startsWith('s:')) { const id = f.slice(2); if (getStudent(id)) return { ok: true, list: store.plans.filter((p) => planStudentIds(p).includes(id)) }; }
@@ -14404,13 +14413,19 @@ function calTitleHTML(key) {
 }
 /* v55: название месяца едет вместе с сеткой: три названия в ленте, лента сдвигается так же, как сетка */
 function calTitleTrackHTML() {
-  return `<span class="cal-ttrack" id="cal-ttrack">${[-1, 0, 1].map((d) => `<span class="cal-tm"${d ? ' aria-hidden="true"' : ''}>${calTitleHTML(calMonthShift(calMonth, d))}</span>`).join('')}</span>`;
+  return `<span class="cal-ttrack" id="cal-ttrack">${[-1, 0, 1].map((d) => `<span class="cal-tm"${d ? ' aria-hidden="true" style="opacity:0"' : ''}>${calTitleHTML(calMonthShift(calMonth, d))}</span>`).join('')}</span>`;
 }
 function calTitleMove(px, w, ms) {
   const tt = el('cal-ttrack');
   if (!tt || !w) return;
   tt.style.transition = ms ? `transform ${ms}ms ${CAL_EASE}` : 'none';
   tt.style.transform = `translate3d(${(px / w * 100 / 3).toFixed(4)}%,0,0)`;
+  // v56: уходящее название гаснет, приходящее проявляется — по тому, насколько каждое сдвинуто от своего места
+  [...tt.children].forEach((m, i) => {
+    const off = Math.abs(i + px / w);
+    m.style.transition = ms ? `opacity ${ms}ms ${CAL_EASE}` : 'none';
+    m.style.opacity = clip(1 - off / 0.7, 0, 1).toFixed(3);
+  });
 }
 function calData() {
   const today = dateISO();
@@ -14535,11 +14550,44 @@ function calSwipeEnd() {
 }
 document.addEventListener('touchend', calSwipeEnd, { passive: true });
 document.addEventListener('touchcancel', calSwipeEnd, { passive: true });
-function updateSessList() {
+function updateSessList(opt) {
   const box = el('sess-list');
   if (!box) return;
+  if (opt && opt.swap && !reduceMotion() && box.animate) { sessListSwap(box); return; }
+  sessSwapAnims.forEach((a) => { try { a.cancel(); } catch (err) {} });
+  sessSwapAnims = [];
   box.innerHTML = sessListInnerHTML();
   if (!reduceMotion() && box.animate) box.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: FOLD_EASE });
+}
+
+/* v56: смена фильтра (тренер, ученик) — старый список растворяется поверх нового, высота меняется плавно,
+   без пустого промежутка и без скачка страницы. Та же длительность и кривая, что у всех переходов (0,35 с). */
+let sessSwapAnims = [];
+function sessListSwap(box) {
+  sessSwapAnims.forEach((a) => { try { a.cancel(); } catch (err) {} });
+  sessSwapAnims = [];
+  box.querySelectorAll(':scope > .sess-ghost').forEach((g) => g.remove());
+  box.classList.remove('is-swapping');
+  const h0 = box.offsetHeight;
+  const ghost = document.createElement('div');
+  ghost.className = 'sess-ghost';
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.inert = true;
+  ghost.innerHTML = box.innerHTML;
+  ghost.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));
+  box.innerHTML = sessListInnerHTML();
+  const fresh = [...box.children];
+  const h1 = box.offsetHeight;
+  box.classList.add('is-swapping');
+  box.appendChild(ghost);
+  const o = { duration: 350, easing: FOLD_EASE };
+  const run = (a) => { sessSwapAnims.push(a); return a; };
+  const hAnim = run(box.animate([{ height: h0 + 'px' }, { height: h1 + 'px' }], o));
+  run(ghost.animate([{ opacity: 1 }, { opacity: 0 }], o));
+  fresh.forEach((n) => run(n.animate([{ opacity: 0 }, { opacity: 1 }], o)));
+  const done = () => { ghost.remove(); box.classList.remove('is-swapping'); };
+  hAnim.onfinish = () => { done(); sessSwapAnims = []; };
+  hAnim.oncancel = done;
 }
 
 /* v20: тихое пустое состояние */
@@ -14579,13 +14627,18 @@ function miniBarHTML() {
     : '<button type="button" class="mini-action" data-action="new-note">+ Записать</button>';
   return `<div class="mini-bar" id="mini-bar" aria-hidden="true"><div class="mini-bar-inner"><span></span><b class="mini-title">${title}</b><span class="mini-side">${act}</span></div></div>`;
 }
+function miniHeadActs() { return document.querySelector('.main>.section-head .head-actions'); }
 function measureMiniBar() {
   const t = document.querySelector('.section-head .view-title');
   if (!t) { miniMetrics = null; return; }
   t.style.transform = ''; t.style.opacity = '';
-  const r = t.getBoundingClientRect();
+  const acts = miniHeadActs();
+  if (acts) { acts.style.opacity = ''; acts.style.visibility = ''; }
+  const r = t.getBoundingClientRect(), sy = window.scrollY || 0;
+  // v56: переход шапки длится, пока под панель не уйдёт вся строка — заголовок и крупная кнопка рядом с ним
+  const head = t.closest('.section-head'), hb = head ? head.getBoundingClientRect().bottom : r.bottom;
   const bar0 = el('mini-bar');
-  miniMetrics = { top: r.top + (window.scrollY || 0), h: r.height, barH: (bar0 && bar0.offsetHeight) || 46, p: -1 };
+  miniMetrics = { top: r.top + sy, h: Math.max(r.height, hb - r.top + 4), barH: (bar0 && bar0.offsetHeight) || 46, p: -1 };
   updateMiniBar();
 }
 function updateMiniBar() {
@@ -14604,6 +14657,13 @@ function updateMiniBar() {
     t.style.transform = p ? 'scale(' + (1 - 0.12 * p).toFixed(3) + ')' : '';
     t.style.opacity = p ? String(clip(1 - p * 2, 0, 1).toFixed(3)) : '';
   }
+  // v56: крупная кнопка («Записать занятие», «+ Ученик») гаснет вместе с заголовком — до появления маленькой
+  const acts = miniHeadActs();
+  if (acts) {
+    const a = reduceMotion() ? (p >= 0.9 ? 0 : 1) : clip(1 - p * 2, 0, 1);
+    acts.style.opacity = a < 1 ? a.toFixed(3) : '';
+    acts.style.visibility = a <= 0 ? 'hidden' : '';
+  }
   const vis = reduceMotion() ? (p >= 0.9 ? 1 : 0) : clip((p - 0.5) / 0.5, 0, 1);
   bar.style.opacity = vis ? String(vis.toFixed(3)) : '0';
   bar.style.transform = vis >= 1 || reduceMotion() ? 'none' : `translate3d(0,${(-6 * (1 - vis)).toFixed(1)}px,0)`;
@@ -14613,9 +14673,9 @@ function updateMiniBar() {
 window.addEventListener('scroll', () => { if (!miniTick) { miniTick = true; requestAnimationFrame(updateMiniBar); } }, { passive: true });
 /* v55: шапка не останавливается на полпути. Когда палец отпущен и прокрутка затихла посреди перехода,
    экран сам докручивается до свёрнутой или развёрнутой шапки — по направлению последнего движения. */
-const MINI = { touch: false, user: false, dir: 0, y: 0, t: 0, snapping: false };
+const MINI = { touch: false, user: false, dir: 0, y: 0, t: 0, snapping: false, snapTo: null, snapUntil: 0 };
 let autoScrollUntil = 0;
-document.addEventListener('touchstart', () => { MINI.touch = true; MINI.user = true; MINI.snapping = false; autoScrollUntil = 0; }, { passive: true, capture: true });
+document.addEventListener('touchstart', () => { MINI.touch = true; MINI.user = true; MINI.snapping = false; MINI.snapTo = null; autoScrollUntil = 0; }, { passive: true, capture: true });
 document.addEventListener('touchend', () => { MINI.touch = false; miniSnapLater(); }, { passive: true, capture: true });
 document.addEventListener('touchcancel', () => { MINI.touch = false; miniSnapLater(); }, { passive: true, capture: true });
 window.addEventListener('wheel', () => { MINI.user = true; }, { passive: true });
@@ -14626,20 +14686,34 @@ window.addEventListener('scroll', () => {
   miniSnapLater();
 }, { passive: true });
 function miniSnapLater() { clearTimeout(MINI.t); MINI.t = setTimeout(miniSnap, 130); }
+/* v56: iOS сообщает, что прокрутка (и инерция) закончилась, — докручиваем сразу; таймер остаётся запасным путём */
+window.addEventListener('scrollend', () => { if (!MINI.touch) { clearTimeout(MINI.t); miniSnap(); } }, { passive: true });
 function miniSnapTarget() {
-  if (!miniMetrics || miniMetrics.p <= 0 || miniMetrics.p >= 1) return null;
+  if (!miniMetrics) return null;
+  updateMiniBar();
+  if (miniMetrics.p <= 0 || miniMetrics.p >= 1) { MINI.user = false; MINI.snapTo = null; return null; }
   const barH = miniMetrics.barH, start = Math.max(0, miniMetrics.top - barH - 4);
-  return MINI.dir < 0 ? start : start + Math.ceil(miniMetrics.h);
+  const end = start + Math.ceil(miniMetrics.h);
+  const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  // короткий экран, где шапку не свернуть до конца, — возвращаем её целиком
+  if (end > maxY + 1) return start;
+  // по направлению последнего движения; если направления нет — к ближнему краю
+  return MINI.dir < 0 ? start : MINI.dir > 0 ? end : (miniMetrics.p < 0.5 ? start : end);
 }
 function miniSnap() {
-  if (MINI.touch || MINI.snapping || !MINI.user || performance.now() < autoScrollUntil) return;
+  if (MINI.touch || !MINI.user || performance.now() < autoScrollUntil) return;
   if (document.body.classList.contains('modal-open') || overlayTop()) return;
   const to = miniSnapTarget();
   if (to == null) return;
-  MINI.user = false;
+  // v56: докрутка уже идёт — проверим ещё раз, когда она должна закончиться; если её прервали (инерция, палец), докрутим заново
+  const now = performance.now();
+  if (MINI.snapTo === to && now < MINI.snapUntil) { clearTimeout(MINI.t); MINI.t = setTimeout(miniSnap, MINI.snapUntil - now + 30); return; }
+  MINI.snapTo = to;
+  MINI.snapUntil = now + 550;
   MINI.snapping = true;
   window.scrollTo({ top: to, behavior: reduceMotion() ? 'instant' : 'smooth' });
   setTimeout(() => { MINI.snapping = false; }, 450);
+  clearTimeout(MINI.t); MINI.t = setTimeout(miniSnap, 580);
 }
 window.addEventListener('resize', () => requestAnimationFrame(measureMiniBar));
 
@@ -16039,7 +16113,7 @@ function courtLegend() {
 }
 
 /* ===== Анимация упражнения в 8 бит =====
-   Сцена: рукопожатие у сетки → по местам → 2–3 повтора упражнения → на лавочку → отдых.
+   Сцена (v56): сразу по местам → упражнение подольше, 5–6 повторов → на лавочку → отдых. Без рукопожатия.
    Хореография — данные: кто где стоит, кто кому бьёт, куда отскок, кто куда перебегает.
    Координаты — метры корта, как у схем: x 0…10,97 слева направо, y 0…23,77 от стороны соперника. */
 const NET_Y = 11.885;
@@ -16087,11 +16161,16 @@ const animGeo = (ch) => ANIM_GEO[(ch && ch.court) || 'full'] || ANIM_GEO.full;
 /* обход сетки — снаружи левой стойки, между стойкой и лавочкой */
 const animDetourX = (g) => (g.net[0] > 0 ? g.net[0] - 0.7 : -1.3);
 const animDrillText = (e) => [e && e.title, e && e.brief, e && e.setup, e && e.steps, e && e.format].join(' ').toLowerCase();
+/* v56: кто играет — по тексту без пометок в скобках «(в группе — ученики в парах)»: это подсказка для группы,
+   а не указание, что ученики играют друг с другом. Второй ученик — только если так сказано в самом описании. */
+const animWhoText = (e) => animDrillText(e)
+  .replace(/[(\[][^()\[\]]*(в\s+групп|для\s+групп|если\s+(в\s+)?групп|группой|в\s+парах)[^()\[\]]*[)\]]/g, ' ')
+  .replace(/(^|[.!?;\n]\s*)(в\s+группе|для\s+группы|при\s+игре\s+(в\s+группе|вдво[её]м|втро[её]м)|если\s+(в\s+группе|группа|учеников|игроков|детей|ученик[а-я]*\s+(двое|трое|несколько)))[^.!?;\n]*/g, '$1 ');
 /* можно ли в аут или в коридор — только если это прямо сказано в описании */
 const animOutAllowed = (e) => /(^|[^а-яё])аут|коридор|за линию|парн/.test(animDrillText(e));
 /* Тренер играет с учеником, если в упражнении прямо не сказано, что играют ученики между собой (пары, группа, двое учеников) */
 const animStudentsOnly = (e) => {
-  const t = animDrillText(e);
+  const t = animWhoText(e);
   if (/тренер|корзин/.test(t)) return false;
   return /в парах|парами|по парам|друг с другом|друг против друга|двое учеников|два ученика|ученики (играют|меняются|вдвоём)|в группе|группой|в тройках|втроём|вчетвером|четверо|двое детей|пары/.test(t);
 };
@@ -16111,7 +16190,7 @@ const ANIM_FALLBACK_ON = true;
    Строим сцену только из понятных слов; всё, что не ясно, — подсказка тренеру, а не догадка на корте. */
 const ANIM_NUM_WORDS = { два: 2, две: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10 };
 function animTextTags(e) {
-  const raw = animDrillText(e).replace(/ё/g, 'е');
+  const raw = animWhoText(e).replace(/ё/g, 'е');
   const t = raw.replace(/(лини[июяей]|квадрат[ауеом]*)\s+подачи/g, ' ');
   const has = (re) => re.test(t);
   const pos = (re) => { const m = t.search(re); return m < 0 ? 1e9 : m; };
@@ -16139,7 +16218,9 @@ function animTextTags(e) {
   tags.bothBoxes = has(/оба квадрата|в правый и левый|правого и левого|левого и правого|с обеих сторон|чередуя сторон/);
   tags.adOnly = !tags.bothBoxes && has(/с левой половин|слева от центр|в левом квадрате|из левого/);
   const coach = !animStudentsOnly(e);
-  let kids = /(четверо|четыре ученик|в группе|группой|группа)/.test(t) ? 3 : /(трое|три ученик|тройк)/.test(t) ? 3 : /(двое|два ученик|в парах|парами|пара |друг с другом|друг против)/.test(t) ? 2 : 1;
+  // v56: второй ученик рядом с тренером — только если в описании прямо сказано про пару или нескольких учеников; слово «группа» само по себе не в счёт
+  let kids = /(четверо|четыре ученик|четырех ученик|трое|три ученик|трех ученик|тройк)/.test(t) ? 3 : /(двое|два ученик|двух ученик|два игрок|в парах|парами|пара |друг с другом|друг против)/.test(t) ? 2 : 1;
+  if (kids === 1 && /(в группе|группой|группа)/.test(t)) kids = coach ? 1 : 3;
   if (!coach) kids = Math.max(2, Math.min(kids, 2));
   tags.coach = coach; tags.kids = kids;
   const rep = t.match(/(\d+)\s*(раз|удар|мяч|повтор|подач|серии|подход)/) || t.match(/(два|две|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+(раз|удар|мяч|повтор|подач)/);
@@ -16195,7 +16276,8 @@ function choreoFromText(e) {
       return { ch: { court: 'full', cast, start, shots, generated: true }, hints };
     }
     // подаёт ученик; принимает второй ученик или тренер, если так сказано
-    const recv = !T.coach ? 'q' : (T.ret || /тренер (принимает|отвечает|возвращает)/.test(animDrillText(e)) ? C : null);
+    // v56: если в описании есть тренер (и это не подача с корзины), принимает тренер — по умолчанию на корте тренер и один ученик
+    const recv = !T.coach ? 'q' : (T.ret || /тренер (принимает|отвечает|возвращает)/.test(animDrillText(e)) || (/тренер/.test(animWhoText(e)) && !T.basket) ? C : null);
     cast.push({ id: P, role: 'player', look: 'A' }); start[P] = [6.4, 24.1];
     if (recv === 'q') { cast.push({ id: 'q', role: 'player', look: 'B' }); start.q = [2.9, 0.1]; }
     else if (recv === C) addCoach([2.9, -0.2]);
@@ -17632,6 +17714,20 @@ function animWaitPos(geo, R, P, at, kind, s, others, B) {
 }
 /* где тренер стоит на перерыве: у стойки сетки со стороны лавочки, лицом к ученикам */
 function animTalkSpot(geo) { return [geo.net[0] + 0.65, NET_Y + 0.45]; }
+/* v56: сколько раз повторить серию, чтобы упражнение шло заметно дольше (около 16 с), но не тянулось */
+const animLoopsMemo = new WeakMap();
+function animDrillLoops(ch) {
+  if (!ch || typeof ch !== 'object') return 1;
+  if (animLoopsMemo.has(ch)) return animLoopsMemo.get(ch);
+  let n = 1;
+  try {
+    const r = animCompile(ch, false, 'direct', { loops: 1 });
+    const d = Math.max(1, (r.tBench - r.tDrill) / 1000);
+    n = d < 13 ? clip(Math.round(16 / d), 2, 3) : 1;
+  } catch (err) { n = 1; }
+  animLoopsMemo.set(ch, n);
+  return n;
+}
 function animCompile(ch, mirror, mode, opt) {
   const o = opt || {};
   const mx = (p) => (p ? [mirror ? COURT_W - p[0] : p[0], p[1]] : p);
@@ -17699,24 +17795,8 @@ function animCompile(ch, mirror, mode, opt) {
     viaNet(tr, benchFront(tr)).forEach((w) => go(tr, w, 0, ANIM_SPEED.jog, 'walk'));
     tReady = Math.max(tReady, goSafe(tr, tr.start, 0, ANIM_SPEED.jog, 'walk'));
   });
-  if (mode === 'intro' && near.length && far.length) {
-    const n = Math.max(near.length, far.length);
-    const sp = Math.min(2.6, 8.4 / Math.max(1, n - 1));
-    const cx = (k, m) => 4.9 + (k - (m - 1) / 2) * sp;
-    near.forEach((tr, k) => { place(tr, [cx(k, near.length), 13.9], 0); });
-    far.forEach((tr, k) => { place(tr, [cx(k, far.length) + 0.6, 9.6], 0); });
-    let met = 0;
-    near.forEach((tr, k) => { met = Math.max(met, goBy(tr, [cx(k, near.length), 12.75], 380, 1150, 'walk')); });
-    far.forEach((tr, k) => { met = Math.max(met, goBy(tr, [cx(k, far.length) + 0.6, 11.2], 380, 1150, 'walk')); });
-    const m = Math.min(near.length, far.length);
-    const shake = (x, y, t0) => { x.ev.push({ type: 'shake', t0, t1: t0 + 970, mate: y.c.id }); y.ev.push({ type: 'shake', t0, t1: t0 + 970, mate: x.c.id }); };
-    for (let k = 0; k < m; k += 1) shake(near[k], far[k], met + 80);
-    // лишние на одной стороне здороваются вторыми, по очереди
-    const more = (near.length > far.length ? near.slice(m).map((x) => [x, far[m - 1]]) : far.slice(m).map((x) => [near[m - 1], x])).slice(0, 2);
-    more.forEach(([x, y], j) => shake(x, y, met + 1100 + j * 1000));
-    const extra = more.length * 1000;
-    cast.forEach((tr) => { tr.free = met + 1150 + extra; tReady = Math.max(tReady, go(tr, tr.start, met + 1150 + extra, ANIM_SPEED.jog, 'walk')); });
-  } else if (mode === 'intro' || mode === 'bench') {
+  // v56: без рукопожатия — первая сцена сразу начинается с позиций и упражнения
+  if (mode === 'bench') {
     fromBench();
   } else {
     cast.forEach((tr) => place(tr, tr.start, 0));
@@ -17763,9 +17843,12 @@ function animCompile(ch, mirror, mode, opt) {
     goBy(tr, to, tcH + 90, tcH + 400, 'shuffle');
     tr.exited = tcH;
   };
-  let tc = tReady + (mode === 'direct' ? 700 : 450);
+  let tc = tReady + (mode === 'bench' ? 450 : 700);
   let lastBallEnd = 0;
-  const steps = ch.shots || [];
+  // v56: упражнение подольше — короткую серию повторяем 2–3 раза, между сериями игроки возвращаются на исходные места
+  const base = ch.shots || [], loops = base.length ? (o.loops || animDrillLoops(ch)) : 1;
+  const steps = [];
+  for (let k = 0; k < loops; k += 1) { if (k) steps.push({ reset: true }); steps.push(...base); }
   // перебежка, которая кончается ровно там, где игрок будет бить, — останавливаем на шаг раньше: разножка, потом шаг к мячу
   const shortOf = (id, from, to, i0) => {
     if (!foot || !tracks[id] || tracks[id].c.role === 'coach') return to;
@@ -17777,6 +17860,17 @@ function animCompile(ch, mirror, mode, opt) {
   };
   for (let i = 0; i < steps.length; i += 1) {
     const s = steps[i];
+    if (s.reset) {
+      const t0 = Math.max(tc, lastBallEnd);
+      let arr = t0;
+      cast.forEach((tr) => {
+        tr.lock = false;
+        if (animDist(tr.pos, tr.start) < 0.3) return;
+        arr = Math.max(arr, goSafe(tr, tr.start, t0, animDist(tr.pos, tr.start) > 2.4 ? ANIM_SPEED.jog : ANIM_SPEED.shuffle, animDist(tr.pos, tr.start) > 2.4 ? 'jog' : 'shuffle'));
+      });
+      tc = arr + 520;
+      continue;
+    }
     if (s.gap) tc += s.gap;
     if (s.wait) { tc += s.wait; continue; }
     if (s.move) {
@@ -20589,7 +20683,7 @@ document.addEventListener('change', (e) => {
     case 'plan-template': applyTemplate(t.value); break;
     case 'plan-ex-stroke': picker.stroke = t.value; refreshPicker(); break;
     case 'plan-date': draft.date = t.value; persistDraft(); break;
-    case 'sess-filter': sessFilter = t.value || ''; updateSessList(); break;
+    case 'sess-filter': sessFilter = t.value || ''; updateSessList({ swap: true }); break;
     case 'cal-filter': calFilter = t.value || ''; updateSessCal(); break;
   }
   if (t.closest && t.closest('#note-form')) queueNoteDraft(t.closest('#note-form'));
@@ -20625,7 +20719,7 @@ render();
 if (view === 'exercises') updateExerciseList();
 maybeOwnerPrompt();
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js?v=55').catch(() => {});
+  navigator.serviceWorker.register('./sw.js?v=56').catch(() => {});
 }
 
 /* v55: смахивание от левого края закрывает профиль (переход назад), окно идёт ровно за пальцем */

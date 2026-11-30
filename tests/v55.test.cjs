@@ -22,8 +22,8 @@ function app() {
 }
 
 test('v55: version bump', () => {
-  assert.match(sw, /VERSION = 'v55-20261128'/);
-  assert.match(html, /sw\.js\?v=55/);
+  assert.match(sw, /VERSION = 'v5\d-2026\d{4}'/);
+  assert.match(html, /sw\.js\?v=5\d/);
 });
 
 test('v55: one motion timing for windows, blocks and the calendar', () => {
