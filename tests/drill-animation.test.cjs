@@ -294,16 +294,31 @@ test('footwork: the receiver splits exactly at the opponent contact, waits away 
   assert.deepEqual(back, []);
 });
 
-test('four deep rally shots after the feed; the first short ball is the fifth (tc07)', () => {
+test('four deep shots lead into one continuous free rally and a winning volley (tc07)', () => {
   const shot = all().find((drill) => drill.id === 'tc07');
   assert.match(shot.text, /ввод не считается/i);
   assert.match(shot.text, /с пятого удара после ввода/i);
   assert.equal(shot.ch.shots[0].feed, true);
   const zone = GEO.full.serv;
-  const rallyBounces = shot.runs.find((run) => run.md === 'direct' && !run.mir && !run.talk)
-    .bounces.filter((bounce) => bounce.i > 0);
+  const { bounces } = shot.runs.find((run) => run.md === 'direct' && !run.mir && !run.talk);
+  assert.equal(bounces.filter(({ i }) => i % (shot.ch.shots.length + 1) === 0).length, 1, 'one full point, no repeated feed');
+  const rallyBounces = bounces.filter(({ i }) => i > 0);
+  assert.equal(rallyBounces.slice(0, 4).length, 4);
   assert.ok(rallyBounces.slice(0, 4).every(({ B: [, y] }) => y < zone[0] || y > zone[1]));
   assert.ok(rallyBounces[4].B[1] > zone[0] && rallyBounces[4].B[1] < zone[1]);
+  const free = shot.ch.shots.slice(5);
+  assert.ok(free.length >= 8);
+  assert.ok(free.every((s, i) => !s.feed && !s.move && s.to === (free[i + 1]?.by ?? null)));
+  assert.deepEqual(free.slice(0, 5).map((s) => s.dir), ['cross', 'line', 'cross', 'line', 'cross']);
+  for (const { hx, B: [x], dir } of rallyBounces.slice(4, 9)) {
+    if (dir === 'cross') assert.ok((hx - 5.485) * (x - 5.485) < 0);
+    if (dir === 'line') assert.ok(Math.abs(hx - x) < 1);
+  }
+  assert.ok(free.at(-3).then.p[1] < zone[1], 'approach continues during the shot');
+  assert.equal(free.at(-2).bounce, null, 'intercepts the pass before it bounces');
+  const winner = rallyBounces.at(-1);
+  assert.equal(winner.kind, 'volley');
+  assert.ok(winner.hy > NET_Y && winner.hy - NET_Y < 3, 'winner struck inside three metres of the net');
 });
 
 test('both opening throws are diagonal on the red court in the first match (dt32)', () => {
