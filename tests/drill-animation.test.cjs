@@ -293,3 +293,29 @@ test('footwork: the receiver splits exactly at the opponent contact, waits away 
   assert.deepEqual(atContact, []);
   assert.deepEqual(back, []);
 });
+
+test('four deep rally shots after the feed; the first short ball is the fifth (tc07)', () => {
+  const shot = all().find((drill) => drill.id === 'tc07');
+  assert.match(shot.text, /ввод не считается/i);
+  assert.match(shot.text, /с пятого удара после ввода/i);
+  assert.equal(shot.ch.shots[0].feed, true);
+  const zone = GEO.full.serv;
+  const rallyBounces = shot.runs.find((run) => run.md === 'direct' && !run.mir && !run.talk)
+    .bounces.filter((bounce) => bounce.i > 0);
+  assert.ok(rallyBounces.slice(0, 4).every(({ B: [, y] }) => y < zone[0] || y > zone[1]));
+  assert.ok(rallyBounces[4].B[1] > zone[0] && rallyBounces[4].B[1] < zone[1]);
+});
+
+test('both opening throws are diagonal on the red court in the first match (dt32)', () => {
+  const match = all().find((drill) => drill.id === 'dt32');
+  assert.equal(match.ch.court, 'red');
+  assert.equal(match.shown, true);
+  const starts = match.ch.shots.filter((shot) => shot.feed);
+  assert.equal(starts.length, 2);
+  assert.deepEqual(starts.map((shot) => shot.by), ['p', 'q']);
+  for (const { by, bounce: [x, y] } of starts) {
+    const launch = by === 'p' ? match.ch.start.p : match.ch.shots.find((shot) => shot.move?.q).move.q;
+    assert.ok((launch[0] - 5.485) * (x - 5.485) < 0);
+    assert.ok(y > GEO.red.top && y < GEO.red.bot);
+  }
+});
